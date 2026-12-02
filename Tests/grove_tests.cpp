@@ -1298,6 +1298,19 @@ void test_code_highlight_languages() {
     CHECK(has(grove::highlight_code_line(grove::CodeLanguage::Walnut, native_line, wn), native_line, grove::CodeTokenKind::Namespace, "std"));
     const std::string native_end = "} end extern";
     CHECK(has(grove::highlight_code_line(grove::CodeLanguage::Walnut, native_end, wn), native_end, grove::CodeTokenKind::ControlKeyword, "end") && wn.embedded == 0);
+    grove::CodeLineState mw;
+    const std::string memo_line = "function fib(unsigned long int: n) memo threadsafe -> unsigned long int {";
+    CHECK(has(grove::highlight_code_line(grove::CodeLanguage::Walnut, memo_line, mw), memo_line, grove::CodeTokenKind::Keyword, "memo"));
+    grove::CodeLineState mz;
+    const std::string memoize_line = "function f(int: x) memoize(100) -> int {";
+    CHECK(has(grove::highlight_code_line(grove::CodeLanguage::Walnut, memoize_line, mz), memoize_line, grove::CodeTokenKind::Keyword, "memoize"));
+    bool has_memo = false;
+    bool has_hoist = false;
+    for (const auto& w : grove::code_language_words(grove::CodeLanguage::Walnut)) {
+        if (w.word == "memo" || w.word == "memoize") has_memo = true;
+        if (w.word == "hoist") has_hoist = true;
+    }
+    CHECK(has_memo && has_hoist);
 
     grove::CodeLineState cm;
     const std::string line = "if(NOT WIN32) message(STATUS \"${PROJECT_NAME} ok\") # note";

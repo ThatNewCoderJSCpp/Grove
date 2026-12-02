@@ -60,7 +60,7 @@ const std::set<std::string>& cpp_keywords() {
         "mutable", "lazy", "module", "namespace", "new", "noexcept", "operator", "override", "private", "public", "protected", "repeat",
         "reinterpret_cast", "return", "requires", "static", "static_cast", "static_assert", "struct", "switch", "then", "this", "self",
         "throw", "try", "typedef", "template", "typename", "union", "using", "variant", "virtual", "abstract", "volatile", "while",
-        "invalidate", "threadsafe", "typeof", "countof", "sizeof", "const", "safe", "match",
+        "invalidate", "threadsafe", "typeof", "countof", "sizeof", "const", "safe", "match", "hoist", "memo", "memoize",
     };
     return k;
 }
@@ -452,7 +452,7 @@ const std::set<std::string>& walnut_storage() {
         "def", "let", "thread_local", "threadlocal", "no_discard", "threadsafe", "automatic", "consteval", "constexpr", "constinit",
         "nodiscard", "protected", "abstract", "constant", "explicit", "implicit", "noexcept", "override", "volatile", "hoisted", "mutable",
         "private", "virtual", "extern", "friend", "global", "hidden", "inline", "public", "static", "async", "const", "hoist", "local",
-        "lazy",
+        "lazy", "memo", "memoize",
     };
     return k;
 }
