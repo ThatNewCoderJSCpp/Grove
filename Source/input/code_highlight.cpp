@@ -77,7 +77,7 @@ const std::set<std::string>& c_types() {
 [[maybe_unused]] const std::set<std::string>& walnut_types() {
     static const std::set<std::string> k = {
         "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool", "string", "text", "auto", "let",
-        "def", "var", "any", "arr", "txt", "str", "special", "List", "function", "dec",
+        "def", "var", "any", "arr", "txt", "str", "special", "List", "function", "dec", "string_view", "strv",
     };
     return k;
 }
@@ -461,6 +461,7 @@ const std::set<std::string>& walnut_primitives() {
     static const std::set<std::string> k = {
         "character", "unsigned", "variable", "boolean", "decimal", "dynamic", "floater", "integer", "special", "variant", "double", "string",
         "array", "float", "short", "auto", "bool", "char", "long", "text", "void", "any", "arr", "dec", "int", "str", "txt", "var",
+        "string_view", "strv", "automatic", "integer",
     };
     return k;
 }
@@ -640,10 +641,12 @@ std::size_t walnut_template(std::vector<CodeToken>& out, std::string_view line, 
         if (c == '$' && i + 1 < line.size() && line[i + 1] == '{') {
             const std::size_t close = walnut_interpolation_end(line, i + 2);
             if (close != std::string_view::npos) {
-                push(out, run, i + 2, CodeTokenKind::String);
+                push(out, run, i, CodeTokenKind::String);
+                push(out, i, i + 2, CodeTokenKind::Interpolation);
                 CodeLineState inner;
                 for (const CodeToken& t : highlight_walnut(line.substr(i + 2, close - i - 2), inner)) push(out, t.begin + i + 2, t.end + i + 2, t.kind);
-                run = close;
+                push(out, close, close + 1, CodeTokenKind::Interpolation);
+                run = close + 1;
                 i = close + 1;
                 continue;
             }
@@ -889,6 +892,24 @@ std::vector<CodeToken> highlight_walnut(std::string_view line, CodeLineState& st
                 const bool after_not = before >= 3 && line.substr(before - 3, 3) == "not" && (before == 3 || !ascii_ident_char(line[before - 4]));
                 if ((after_value || after_not) && value_next) {
                     push(out, i, end, CodeTokenKind::BuiltinOperator);
+                    i = end;
+                    continue;
+                }
+            }
+            if ((word == "can" || word == "strict") && i > 0 && end < n && (line[end] == ' ' || line[end] == '\t')) {
+                std::size_t before = i;
+                while (before > 0 && (line[before - 1] == ' ' || line[before - 1] == '\t')) --before;
+                const std::size_t next = skip_spaces(line, end);
+                const bool type_next = next < n && (ascii_ident_start(line[next]) || line[next] == ':');
+                bool fits = false;
+                if (word == "can") {
+                    const char prev = before > 0 ? line[before - 1] : '\0';
+                    fits = before < i && (ascii_ident_char(prev) || prev == ')' || prev == ']' || prev == '}' || prev == '"' || prev == '\'' || prev == '`');
+                } else {
+                    fits = before >= 2 && line.substr(before - 2, 2) == "as" && (before == 2 || !ascii_ident_char(line[before - 3]));
+                }
+                if (fits && type_next) {
+                    push(out, i, end, CodeTokenKind::ControlKeyword);
                     i = end;
                     continue;
                 }
@@ -1437,7 +1458,7 @@ std::size_t js_template(std::vector<CodeToken>& out, std::string_view line, std:
         }
         if (c == '$' && i + 1 < line.size() && line[i + 1] == '{') {
             push(out, run, i, CodeTokenKind::String);
-            push(out, i, i + 2, CodeTokenKind::Operator);
+            push(out, i, i + 2, CodeTokenKind::Interpolation);
             int depth = 1;
             std::size_t j = i + 2;
             while (j < line.size() && depth > 0) {
@@ -1451,7 +1472,7 @@ std::size_t js_template(std::vector<CodeToken>& out, std::string_view line, std:
                 t.end += i + 2;
                 out.push_back(t);
             }
-            if (j < line.size()) push(out, j, j + 1, CodeTokenKind::Operator);
+            if (j < line.size()) push(out, j, j + 1, CodeTokenKind::Interpolation);
             i = std::min(line.size(), j + 1);
             run = i;
             continue;
@@ -2836,6 +2857,7 @@ const char* to_string(CodeTokenKind kind) noexcept {
         case CodeTokenKind::Unresolved: return "unresolved";
         case CodeTokenKind::Inactive: return "inactive";
         case CodeTokenKind::NumberSuffix: return "number-suffix";
+        case CodeTokenKind::Interpolation: return "interpolation";
     }
     return "plain";
 }
@@ -2947,7 +2969,7 @@ const std::vector<CodeTokenKind>& code_token_kinds() noexcept {
         CodeTokenKind::ControlKeyword, CodeTokenKind::BuiltinType, CodeTokenKind::Declaration, CodeTokenKind::SelfKeyword,
         CodeTokenKind::ThisKeyword, CodeTokenKind::Cast, CodeTokenKind::BuiltinOperator, CodeTokenKind::OverloadedOperator,
         CodeTokenKind::EnumMember, CodeTokenKind::TemplateScope, CodeTokenKind::VariableTemplate, CodeTokenKind::Unresolved,
-        CodeTokenKind::Inactive,
+        CodeTokenKind::Inactive, CodeTokenKind::NumberSuffix, CodeTokenKind::Interpolation,
     };
     return all;
 }
@@ -2994,14 +3016,14 @@ const std::vector<CodeTokenKind>& code_token_kinds_for(CodeLanguage language) no
     static const std::vector<K> walnut = { K::Declaration, K::Variable, K::VariableTemplate, K::Unresolved, K::SelfKeyword, K::Cast, K::ThisKeyword,
                                            K::BuiltinOperator, K::OverloadedOperator, K::Function, K::TemplateScope, K::Type, K::BuiltinType,
                                            K::Namespace, K::EnumMember, K::Keyword, K::ControlKeyword, K::Constant, K::String, K::Escape, K::Number,
-                                           K::Comment, K::Preprocessor, K::Inactive };
+                                           K::Comment, K::Preprocessor, K::Inactive, K::Interpolation };
     static const std::vector<K> grove = { K::Tag, K::Attribute, K::String, K::Constant, K::Comment, K::Operator };
     static const std::vector<K> bark = { K::Tag, K::Attribute, K::Property, K::Keyword, K::Function, K::Constant, K::Number, K::String, K::Comment, K::Operator };
     static const std::vector<K> cmake = { K::Function, K::Keyword, K::Variable, K::Attribute, K::Constant, K::String, K::Escape, K::Number, K::Comment };
     static const std::vector<K> html = { K::Tag, K::Attribute, K::String, K::Constant, K::Comment, K::Operator, K::Keyword, K::ControlKeyword, K::Function,
-                                         K::Property, K::BuiltinType, K::Number };
+                                         K::Property, K::BuiltinType, K::Number, K::Interpolation };
     static const std::vector<K> javascript = { K::Keyword, K::ControlKeyword, K::ThisKeyword, K::Function, K::Property, K::Type, K::BuiltinType, K::Constant,
-                                               K::String, K::Escape, K::Number, K::Comment, K::Operator };
+                                               K::String, K::Escape, K::Number, K::Comment, K::Operator, K::Interpolation };
     static const std::vector<K> css = { K::Tag, K::Attribute, K::Keyword, K::ControlKeyword, K::Property, K::Variable, K::Function, K::Constant, K::Number,
                                         K::String, K::Comment, K::Operator };
     static const std::vector<K> json = { K::Property, K::String, K::Escape, K::Number, K::Constant, K::Operator };

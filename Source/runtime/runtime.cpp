@@ -394,6 +394,7 @@ struct CodeColors {
     Color name_space{ 148, 226, 213, 255 };
     Color variable{ 242, 205, 205, 255 };
     Color escape{ 245, 194, 231, 255 };
+    Color interpolation{ 249, 226, 175, 255 };
 };
 
 struct CodeTokenLook {
@@ -429,6 +430,7 @@ CodeTokenLook code_token_look(const bark::ComputedStyle& style, CodeTokenKind ki
         case CodeTokenKind::Variable: look.color = palette.variable; break;
         case CodeTokenKind::Escape: look.color = palette.escape; break;
         case CodeTokenKind::Inactive: look.color = Color{ palette.comment.red(), palette.comment.green(), palette.comment.blue(), 150 }; break;
+        case CodeTokenKind::Interpolation: look.color = palette.interpolation; look.bold = true; break;
         case CodeTokenKind::Plain:
         case CodeTokenKind::ControlKeyword:
         case CodeTokenKind::BuiltinType:
@@ -462,7 +464,7 @@ CodeTokenLook code_token_look(const bark::ComputedStyle& style, CodeTokenKind ki
 
 std::vector<CodeTokenLook> code_token_looks(const bark::ComputedStyle& style) {
     std::vector<CodeTokenLook> looks;
-    for (std::size_t k = 0; k <= static_cast<std::size_t>(CodeTokenKind::NumberSuffix); ++k) {
+    for (std::size_t k = 0; k <= static_cast<std::size_t>(CodeTokenKind::Interpolation); ++k) {
         const CodeTokenKind kind = static_cast<CodeTokenKind>(k);
         const CodeTokenKind base = code_token_fallback(kind);
         const bark::ValueList* own = style.get(std::string("code-") + to_string(kind));
@@ -550,6 +552,14 @@ struct CodeEditor {
     std::size_t reported_current = static_cast<std::size_t>(-2);
     std::size_t reported_count = static_cast<std::size_t>(-2);
     bool reported_bad = false;
+    std::vector<CodeBlock> blocks;
+    std::size_t blocks_revision = static_cast<std::size_t>(-1);
+    int blocks_language = -1;
+    std::size_t blocks_tab = 0;
+    std::vector<std::size_t> sticky;
+    float sticky_x = 0;
+    float sticky_y = 0;
+    float sticky_w = 0;
 };
 
 struct Scroller {
@@ -5830,7 +5840,9 @@ private:
         if (ed.reveal) {
             const CodePos c = ed.buffer.caret();
             const float cy = static_cast<float>(c.line) * lh;
+            const float pinned = static_cast<float>(ed.sticky.size()) * lh;
             if (cy < ed.scroll_y) ed.scroll_y = cy;
+            else if (pinned > 0.0f && cy < ed.scroll_y + pinned) ed.scroll_y = std::max(0.0f, cy - pinned);
             if (cy + lh > ed.scroll_y + inner_h) ed.scroll_y = cy + lh - inner_h;
             const float cx = static_cast<float>(code_display_column(ed.buffer.line(c.line), c.column, ed.tab_size)) * cw;
             if (cx < ed.scroll_x) ed.scroll_x = std::max(0.0f, cx - cw * 4.0f);
@@ -5846,6 +5858,27 @@ private:
         ed.line_h = lh;
         ed.view_w = view_w;
         ed.view_h = inner_h;
+        ed.sticky.clear();
+        if (count > 1 && element.attribute_or("sticky-scroll", "true") != "false") {
+            const std::int64_t wanted = parse_integer(element.attribute_or("sticky-lines", "5")).value_or(5);
+            const std::size_t room = static_cast<std::size_t>(std::max(0.0f, std::floor(inner_h / 3.0f / lh)));
+            const std::size_t most = std::min(static_cast<std::size_t>(std::max<std::int64_t>(0, wanted)), room);
+            const unsigned kinds = code_block_kind_mask(element.attribute_or("sticky-kinds", "all"));
+            if (most > 0 && kinds != 0) {
+                const CodeLanguage block_lang = code_language_from_name(element.attribute_or("language", "plain"));
+                if (ed.blocks_revision != ed.buffer.revision() || ed.blocks_language != static_cast<int>(block_lang) || ed.blocks_tab != ed.tab_size) {
+                    ed.blocks = code_blocks(ed.buffer, block_lang, ed.tab_size);
+                    ed.blocks_revision = ed.buffer.revision();
+                    ed.blocks_language = static_cast<int>(block_lang);
+                    ed.blocks_tab = ed.tab_size;
+                }
+                const std::size_t top = static_cast<std::size_t>(std::max(0.0f, std::floor(ed.scroll_y / lh)));
+                ed.sticky = code_sticky_lines(ed.blocks, top, most, kinds);
+            }
+        }
+        ed.sticky_x = inner_x;
+        ed.sticky_y = inner_y;
+        ed.sticky_w = inner_w;
 
         if (auto bg = style.color("background")) push_rect(DrawOp::Kind::Fill, x, y, w, h, with_alpha(to_color(*bg), fade), 1, radius);
         push_clip(Rect{ x, y, w, h });
@@ -6064,6 +6097,57 @@ private:
                 number_style.set_fg_color(with_alpha(fg, li == caret.line && focused ? 0.85 : 0.35));
                 push_text(nx, ly, static_cast<float>(n.size()) * cw + cw, lh, n, number_style);
             }
+        }
+        if (!ed.sticky.empty()) {
+            const float band = static_cast<float>(ed.sticky.size()) * lh;
+            const std::optional<bark::Rgba> own_back = style.color("code-sticky-background");
+            const std::optional<bark::Rgba> back = own_back ? own_back : style.color("background");
+            push_rect(DrawOp::Kind::Fill, inner_x, inner_y, inner_w, band, with_alpha(back ? to_color(*back) : Color(30, 30, 46, 255), fade));
+            push_rect(DrawOp::Kind::Fill, inner_x, inner_y, inner_w, band, with_alpha(Color(255, 255, 255, 255), 0.03 * fade));
+            if (numbers) push_rect(DrawOp::Kind::Fill, inner_x, inner_y, gutter, band, with_alpha(Color(0, 0, 0, 255), 0.12 * fade));
+            if (Rect{ inner_x, inner_y, inner_w, band }.contains(m_mouse_x, m_mouse_y)) {
+                const std::size_t row = std::min(ed.sticky.size() - 1, static_cast<std::size_t>((m_mouse_y - inner_y) / lh));
+                push_rect(DrawOp::Kind::Fill, inner_x, inner_y + static_cast<float>(row) * lh, inner_w, lh, with_alpha(Color(255, 255, 255, 255), 0.06 * fade));
+            }
+            push_clip(Rect{ inner_x + gutter, inner_y, std::max(1.0f, inner_w - gutter), band });
+            for (std::size_t k = 0; k < ed.sticky.size(); ++k) {
+                const std::size_t li = ed.sticky[k];
+                if (li >= count) continue;
+                const float ly = inner_y + static_cast<float>(k) * lh + (lh - line_height(r, ts)) / 2.0f;
+                const std::string& line = ed.buffer.line(li);
+                CodeLineState st = li < ed.states.size() ? ed.states[li] : CodeLineState{};
+                std::vector<CodeToken> line_tokens = highlight_code_line(lang, line, st);
+                if (!ed.overlay.empty()) line_tokens = overlay_code_tokens(line_tokens, ed.overlay.spans(li, line), line.size());
+                for (const CodeToken& t : line_tokens) {
+                    const std::string piece = line.substr(t.begin, t.end - t.begin);
+                    if (piece.find_first_not_of(" \t") == std::string::npos) continue;
+                    const std::size_t col = code_display_column(line, t.begin, ed.tab_size);
+                    const float px = text_x + static_cast<float>(col) * cw - ed.scroll_x;
+                    if (px > text_x + view_w + cw) break;
+                    const float pw = static_cast<float>(code_display_column(line, t.end, ed.tab_size) - col) * cw;
+                    if (px + pw < text_x - cw) continue;
+                    fizmo::text::TextStyle tok = ts;
+                    const CodeTokenLook& look = looks[static_cast<std::size_t>(t.kind)];
+                    if (look.bold) tok.set_bold(true);
+                    if (look.italic) tok.set_italic(true);
+                    if (look.underline) tok.set_underline(true);
+                    if (look.strikethrough) tok.set_strikethrough(true);
+                    tok.set_fg_color(with_alpha(look.color.value_or(fg), fade));
+                    push_text(px, ly, pw + cw, lh, code_expand_tabs(piece, ed.tab_size), tok);
+                }
+            }
+            pop_clip();
+            if (numbers) {
+                for (std::size_t k = 0; k < ed.sticky.size(); ++k) {
+                    const float ly = inner_y + static_cast<float>(k) * lh + (lh - line_height(r, number_style)) / 2.0f;
+                    const std::string n = std::to_string(ed.sticky[k] + 1);
+                    const float nx = inner_x + gutter - cw - static_cast<float>(n.size()) * cw;
+                    number_style.set_fg_color(with_alpha(fg, 0.35 * fade));
+                    push_text(nx, ly, static_cast<float>(n.size()) * cw + cw, lh, n, number_style);
+                }
+            }
+            push_rect(DrawOp::Kind::Fill, inner_x, inner_y + band, inner_w, 1.0f, with_alpha(Color(0, 0, 0, 255), 0.45 * fade));
+            push_rect(DrawOp::Kind::Fill, inner_x, inner_y + band + 1.0f, inner_w, 2.0f, with_alpha(Color(0, 0, 0, 255), 0.18 * fade));
         }
         pop_clip();
         Scroller code_bar{ &element, current_clip().intersect(Rect{ x, y, w, h }), max_y, true };
@@ -7638,6 +7722,18 @@ private:
                     case InputKind::Code: {
                         focus_code(hit.node);
                         CodeEditor& ed = m_code[hit.node];
+                        if (!ed.sticky.empty() && ed.line_h > 0.0f && px >= ed.sticky_x && px < ed.sticky_x + ed.sticky_w && py >= ed.sticky_y &&
+                            py < ed.sticky_y + static_cast<float>(ed.sticky.size()) * ed.line_h) {
+                            const std::size_t row = std::min(ed.sticky.size() - 1, static_cast<std::size_t>((py - ed.sticky_y) / ed.line_h));
+                            const std::size_t li = std::min(ed.sticky[row], ed.buffer.line_count() - 1);
+                            const std::string& text = ed.buffer.line(li);
+                            const std::size_t lead = text.find_first_not_of(" \t");
+                            ed.column_mode = false;
+                            ed.box_mode = false;
+                            ed.buffer.set_caret(CodePos{ li, lead == std::string::npos ? text.size() : lead });
+                            ed.scroll_y = std::max(0.0f, static_cast<float>(li - std::min(li, row)) * ed.line_h);
+                            return;
+                        }
                         const CodePos at = code_pos_at(ed, px, py);
                         bool shift = (m_mods & ModifierShift) != 0;
                         bool alt = (m_mods & ModifierAlt) != 0;

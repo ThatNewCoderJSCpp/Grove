@@ -75,7 +75,8 @@ enum class CodeTokenKind {
     VariableTemplate,
     Unresolved,
     Inactive,
-    NumberSuffix
+    NumberSuffix,
+    Interpolation
 };
 
 struct CodeToken {
@@ -313,14 +314,35 @@ private:
     std::size_t m_revision = 0;
 };
 
+enum class CodeBlockKind {
+    Other,
+    Namespace,
+    Class,
+    Enum,
+    Function,
+    Control,
+    Tag
+};
+
 struct CodeBlock {
     std::size_t header = 0;
     std::size_t open = 0;
     std::size_t close = 0;
+    CodeBlockKind kind = CodeBlockKind::Other;
 };
+
+constexpr unsigned code_block_kind_bit(CodeBlockKind kind) noexcept { return 1u << static_cast<unsigned>(kind); }
+constexpr unsigned code_block_all_kinds = (1u << (static_cast<unsigned>(CodeBlockKind::Tag) + 1u)) - 1u;
+
+const char* to_string(CodeBlockKind kind) noexcept;
+const std::vector<CodeBlockKind>& code_block_kinds() noexcept;
+std::optional<CodeBlockKind> code_block_kind_from_name(std::string_view name) noexcept;
+unsigned code_block_kind_mask(std::string_view words) noexcept;
+CodeBlockKind code_block_kind_of(std::string_view header, CodeLanguage language);
 
 std::vector<CodeBlock> code_blocks(const CodeBuffer& buffer, CodeLanguage language, std::size_t tab_size);
 std::vector<std::size_t> code_sticky_lines(const std::vector<CodeBlock>& blocks, std::size_t first, std::size_t max_lines);
+std::vector<std::size_t> code_sticky_lines(const std::vector<CodeBlock>& blocks, std::size_t first, std::size_t max_lines, unsigned kinds);
 
 } // namespace grove
 

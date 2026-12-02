@@ -1062,6 +1062,24 @@ void test_multi_cursor() {
     CHECK(grove::code_sticky_lines(blocks, 0, 5).empty());
     CHECK(grove::code_sticky_lines(blocks, 7, 5).size() == 1);
     CHECK(grove::code_sticky_lines(blocks, 3, 2).size() == 2);
+    CHECK(blocks[0].kind == grove::CodeBlockKind::Control && blocks[1].kind == grove::CodeBlockKind::Namespace && blocks[2].kind == grove::CodeBlockKind::Function);
+    const unsigned only_functions = grove::code_block_kind_mask("function");
+    const std::vector<std::size_t> fn_only = grove::code_sticky_lines(blocks, 3, 5, only_functions);
+    CHECK(fn_only.size() == 1 && fn_only[0] == 2);
+    CHECK(grove::code_sticky_lines(blocks, 3, 5, grove::code_block_kind_mask("namespaces, functions")).size() == 2);
+    CHECK(grove::code_sticky_lines(blocks, 3, 5, grove::code_block_kind_mask("all")).size() == 3);
+    CHECK(grove::code_sticky_lines(blocks, 3, 5, grove::code_block_kind_mask("off")).empty());
+    CHECK(grove::code_block_kind_mask("") == grove::code_block_all_kinds);
+    CHECK(grove::code_block_kind_of("class Player : public Entity {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Class);
+    CHECK(grove::code_block_kind_of("struct Point {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Class);
+    CHECK(grove::code_block_kind_of("enum class Color : int {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Enum);
+    CHECK(grove::code_block_kind_of("namespace app::ui {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Namespace);
+    CHECK(grove::code_block_kind_of("void draw(struct stat* s) const {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Function);
+    CHECK(grove::code_block_kind_of("} else if (x) {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Control);
+    CHECK(grove::code_block_kind_of("auto f = [&](int x) {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Function);
+    CHECK(grove::code_block_kind_of("std::vector<int> v = {", grove::CodeLanguage::Cpp) == grove::CodeBlockKind::Other);
+    CHECK(grove::code_block_kind_of("def f(x):", grove::CodeLanguage::Python) == grove::CodeBlockKind::Function);
+    CHECK(grove::code_block_kind_of("    <row class=\"bar\">", grove::CodeLanguage::Grove) == grove::CodeBlockKind::Tag);
     grove::CodeBuffer allman("void f()\n{\n    x();\n    y();\n}");
     const std::vector<grove::CodeBlock> allman_blocks = grove::code_blocks(allman, grove::CodeLanguage::Cpp, 4);
     CHECK(allman_blocks.size() == 1 && allman_blocks[0].header == 0 && allman_blocks[0].open == 1);
@@ -1299,7 +1317,7 @@ void test_code_highlight_languages() {
     CHECK(grove::code_language_from_name("cmake") == grove::CodeLanguage::CMake);
     CHECK(grove::code_token_kind_from_name("namespace") == grove::CodeTokenKind::Namespace);
     CHECK(!grove::code_token_kind_from_name("nope"));
-    CHECK(grove::code_token_kinds().size() == 28 && grove::code_languages().size() == 20);
+    CHECK(grove::code_token_kinds().size() == 30 && grove::code_languages().size() == 20);
     CHECK(grove::bark::is_known_property("code-keyword") && grove::bark::is_known_property("code-mark"));
 }
 
@@ -1353,7 +1371,15 @@ void test_walnut_highlight_detail() {
     CHECK(grove::code_token_fallback(K::ControlKeyword) == K::Keyword && grove::code_token_fallback(K::EnumMember) == K::Constant);
     CHECK(grove::code_token_kind_from_name("built-in type") == K::BuiltinType);
     CHECK(grove::code_token_kind_from_name("control keyword") == K::ControlKeyword);
-    CHECK(grove::code_token_kinds_for(grove::CodeLanguage::Walnut).size() == 24);
+    CHECK(grove::code_token_kinds_for(grove::CodeLanguage::Walnut).size() == 25);
+    CHECK(kind_of(tf, f, "${") == K::Interpolation && kind_of(tf, f, "}") == K::Interpolation && kind_of(tf, f, "a ") == K::String);
+    const std::string sv = "function greet(string_view: name, strv: other, string: s) -> void {";
+    auto tsv = grove::highlight_code_line(grove::CodeLanguage::Walnut, sv, st);
+    CHECK(kind_of(tsv, sv, "string_view") == K::BuiltinType && kind_of(tsv, sv, "strv") == K::BuiltinType && kind_of(tsv, sv, "string") == K::BuiltinType);
+    CHECK(grove::code_token_kind_from_name("interpolation") == K::Interpolation && grove::code_token_fallback(K::Interpolation) == K::Interpolation);
+    const std::string cn = "bool: can = v can float && (w as strict int) > 0;";
+    auto tcn = grove::highlight_code_line(grove::CodeLanguage::Walnut, cn, st);
+    CHECK(kind_of(tcn, cn, "can", 1) == K::ControlKeyword && kind_of(tcn, cn, "strict") == K::ControlKeyword && kind_of(tcn, cn, "can", 0) != K::ControlKeyword);
 
     const std::vector<std::string> lines = { "int: a = b;", "", "int: a = b;" };
     const std::string spans = grove::code_spans_text(lines, { { 0, 5, 1, K::Declaration }, { 0, 9, 1, K::Unresolved }, { 2, 9, 1, K::EnumMember } });
@@ -2196,7 +2222,7 @@ void test_web_highlighting() {
     auto js = kinds(CodeLanguage::JavaScript, { "const x = this.count + 1; // c", "if (a) return /ab+c/gi.test(s);", "let t = `a ${b} c", "d`; doc.get(1)" });
     CHECK(has(js[0], "const", CodeTokenKind::Keyword) && has(js[0], "this", CodeTokenKind::ThisKeyword) && has(js[0], "count", CodeTokenKind::Property) && has(js[0], "// c", CodeTokenKind::Comment));
     CHECK(has(js[1], "if", CodeTokenKind::ControlKeyword) && has(js[1], "/ab+c/gi", CodeTokenKind::String) && has(js[1], "test", CodeTokenKind::Function));
-    CHECK(has(js[2], "b", CodeTokenKind::Plain) && has(js[2], "${", CodeTokenKind::Operator));
+    CHECK(has(js[2], "b", CodeTokenKind::Plain) && has(js[2], "${", CodeTokenKind::Interpolation) && has(js[2], "}", CodeTokenKind::Interpolation));
     CHECK(has(js[3], "d`", CodeTokenKind::String) && has(js[3], "get", CodeTokenKind::Function));
     auto html = kinds(CodeLanguage::Html, { "<div class=\"a\">&amp;", "<script>", "let x = 2; </script><p>", "<style>p { color: red; }</style>" });
     CHECK(has(html[0], "div", CodeTokenKind::Tag) && has(html[0], "class", CodeTokenKind::Attribute) && has(html[0], "&amp;", CodeTokenKind::Constant));

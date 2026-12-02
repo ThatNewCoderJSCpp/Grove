@@ -5,6 +5,7 @@
 #include <cctype>
 #include <iterator>
 #include <numeric>
+#include <set>
 
 namespace grove {
 
@@ -1361,10 +1362,171 @@ std::vector<CodeBlock> indent_blocks(const CodeBuffer& buffer, std::size_t tab_s
 
 } // namespace
 
+namespace {
+
+bool block_word_start(char c) noexcept { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+
+bool block_word_char(char c) noexcept { return block_word_start(c) || (c >= '0' && c <= '9'); }
+
+struct HeaderWords {
+    std::vector<std::string> before_paren;
+    std::string first;
+    bool paren = false;
+};
+
+HeaderWords header_words(std::string_view line) {
+    HeaderWords out;
+    std::size_t i = 0;
+    const std::size_t n = line.size();
+    bool seen_paren = false;
+    while (i < n) {
+        const char c = line[i];
+        if (c == '/' && i + 1 < n && (line[i + 1] == '/' || line[i + 1] == '*')) break;
+        if (c == '#' && out.first.empty() && out.before_paren.empty()) break;
+        if (c == '"' || c == '\'' || c == '`') {
+            const char q = c;
+            ++i;
+            while (i < n && line[i] != q) i += line[i] == '\\' ? 2 : 1;
+            ++i;
+            continue;
+        }
+        if (c == '(') {
+            seen_paren = true;
+            out.paren = true;
+            ++i;
+            continue;
+        }
+        if (block_word_start(c)) {
+            std::size_t end = i;
+            while (end < n && block_word_char(line[end])) ++end;
+            std::string word(line.substr(i, end - i));
+            if (out.first.empty()) out.first = word;
+            if (!seen_paren) out.before_paren.push_back(std::move(word));
+            i = end;
+            continue;
+        }
+        ++i;
+    }
+    return out;
+}
+
+} // namespace
+
+const char* to_string(CodeBlockKind kind) noexcept {
+    switch (kind) {
+        case CodeBlockKind::Other: return "other";
+        case CodeBlockKind::Namespace: return "namespace";
+        case CodeBlockKind::Class: return "class";
+        case CodeBlockKind::Enum: return "enum";
+        case CodeBlockKind::Function: return "function";
+        case CodeBlockKind::Control: return "control";
+        case CodeBlockKind::Tag: return "tag";
+    }
+    return "other";
+}
+
+const std::vector<CodeBlockKind>& code_block_kinds() noexcept {
+    static const std::vector<CodeBlockKind> all = { CodeBlockKind::Namespace, CodeBlockKind::Class, CodeBlockKind::Enum, CodeBlockKind::Function,
+                                                    CodeBlockKind::Control, CodeBlockKind::Tag, CodeBlockKind::Other };
+    return all;
+}
+
+std::optional<CodeBlockKind> code_block_kind_from_name(std::string_view name) noexcept {
+    std::string n;
+    for (char c : name) n += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (n.size() > 1 && n.back() == 's' && n != "class") n.pop_back();
+    if (n == "classe") n = "class";
+    if (n == "namespace" || n == "module" || n == "mod" || n == "package") return CodeBlockKind::Namespace;
+    if (n == "class" || n == "struct" || n == "union" || n == "type" || n == "interface" || n == "trait" || n == "impl" || n == "record") return CodeBlockKind::Class;
+    if (n == "enum") return CodeBlockKind::Enum;
+    if (n == "function" || n == "method" || n == "fn" || n == "func" || n == "lambda") return CodeBlockKind::Function;
+    if (n == "control" || n == "statement" || n == "loop" || n == "if" || n == "condition") return CodeBlockKind::Control;
+    if (n == "tag" || n == "element") return CodeBlockKind::Tag;
+    if (n == "other" || n == "block" || n == "rest") return CodeBlockKind::Other;
+    return std::nullopt;
+}
+
+unsigned code_block_kind_mask(std::string_view words) noexcept {
+    unsigned mask = 0;
+    bool any = false;
+    std::size_t i = 0;
+    while (i < words.size()) {
+        while (i < words.size() && (words[i] == ' ' || words[i] == ',' || words[i] == '\t' || words[i] == '|')) ++i;
+        std::size_t end = i;
+        while (end < words.size() && words[end] != ' ' && words[end] != ',' && words[end] != '\t' && words[end] != '|') ++end;
+        if (end == i) break;
+        const std::string_view word = words.substr(i, end - i);
+        i = end;
+        any = true;
+        if (word == "all" || word == "true" || word == "on") return code_block_all_kinds;
+        if (word == "off" || word == "none" || word == "false") continue;
+        if (const auto kind = code_block_kind_from_name(word)) mask |= code_block_kind_bit(*kind);
+    }
+    return any ? mask : code_block_all_kinds;
+}
+
+CodeBlockKind code_block_kind_of(std::string_view header, CodeLanguage language) {
+    const std::size_t lead = header.find_first_not_of(" \t");
+    if (lead == std::string_view::npos) return CodeBlockKind::Other;
+    const std::string_view text = header.substr(lead);
+    if (text[0] == '<') return CodeBlockKind::Tag;
+    if (language == CodeLanguage::Json || language == CodeLanguage::Css || language == CodeLanguage::Bark) return CodeBlockKind::Other;
+    static const std::set<std::string> control = {
+        "if", "else", "elif", "elseif", "for", "foreach", "while", "do", "switch", "try", "catch", "finally", "repeat", "match", "loop", "unless",
+        "until", "with", "case", "default", "safe", "select", "lock", "checked", "unchecked", "fixed", "comptime", "defer", "errdefer", "except",
+    };
+    static const std::set<std::string> spaces = { "namespace", "module", "mod", "package", "extern" };
+    static const std::set<std::string> classes = { "class", "struct", "union", "interface", "trait", "impl", "record", "object", "concept", "opaque" };
+    static const std::set<std::string> functions = {
+        "function", "fn", "def", "func", "fun", "macro", "constructor", "destructor", "operator", "lambda", "sub", "proc", "test",
+    };
+    HeaderWords words = header_words(text);
+    std::size_t at = 0;
+    while (at < words.before_paren.size() && (words.before_paren[at] == "async" || words.before_paren[at] == "end")) ++at;
+    if (at < words.before_paren.size() && control.count(words.before_paren[at])) return CodeBlockKind::Control;
+    if (words.before_paren.empty() && control.count(words.first)) return CodeBlockKind::Control;
+    if (text[0] == '}' && words.first == "else") return CodeBlockKind::Control;
+    bool space = false;
+    bool type = false;
+    bool en = false;
+    bool fn = false;
+    for (const std::string& w : words.before_paren) {
+        if (spaces.count(w)) space = true;
+        else if (w == "enum") en = true;
+        else if (classes.count(w)) type = true;
+        else if (functions.count(w)) fn = true;
+    }
+    if (language == CodeLanguage::Python && space) space = false;
+    if (fn) return CodeBlockKind::Function;
+    if (en) return CodeBlockKind::Enum;
+    if (type) return CodeBlockKind::Class;
+    if (space) return CodeBlockKind::Namespace;
+    if (words.paren && !words.before_paren.empty()) return CodeBlockKind::Function;
+    if (words.paren && text.find("=>") != std::string_view::npos) return CodeBlockKind::Function;
+    if (text[0] == '[' && words.paren) return CodeBlockKind::Function;
+    return CodeBlockKind::Other;
+}
+
+namespace {
+
+void classify_blocks(std::vector<CodeBlock>& blocks, const CodeBuffer& buffer, CodeLanguage language) {
+    for (CodeBlock& b : blocks) {
+        CodeBlockKind kind = code_block_kind_of(buffer.line(b.header), language);
+        if (kind == CodeBlockKind::Other && b.open != b.header && b.open < buffer.line_count()) {
+            const CodeBlockKind inner = code_block_kind_of(buffer.line(b.open), language);
+            if (inner != CodeBlockKind::Other) kind = inner;
+        }
+        b.kind = kind;
+    }
+}
+
+} // namespace
+
 std::vector<CodeBlock> code_blocks(const CodeBuffer& buffer, CodeLanguage language, std::size_t tab_size) {
     std::vector<CodeBlock> blocks;
     if (braced_language(language)) blocks = brace_blocks(buffer, language);
     else if (indented_language(language)) blocks = indent_blocks(buffer, tab_size);
+    classify_blocks(blocks, buffer, language);
     std::sort(blocks.begin(), blocks.end(), [](const CodeBlock& a, const CodeBlock& b) {
         if (a.header != b.header) return a.header < b.header;
         return a.close > b.close;
@@ -1391,6 +1553,16 @@ std::vector<std::size_t> code_sticky_lines(const std::vector<CodeBlock>& blocks,
         if (!found) break;
     }
     return shown;
+}
+
+std::vector<std::size_t> code_sticky_lines(const std::vector<CodeBlock>& blocks, std::size_t first, std::size_t max_lines, unsigned kinds) {
+    if ((kinds & code_block_all_kinds) == code_block_all_kinds) return code_sticky_lines(blocks, first, max_lines);
+    std::vector<CodeBlock> picked;
+    picked.reserve(blocks.size());
+    for (const CodeBlock& b : blocks) {
+        if (kinds & code_block_kind_bit(b.kind)) picked.push_back(b);
+    }
+    return code_sticky_lines(picked, first, max_lines);
 }
 
 } // namespace grove
