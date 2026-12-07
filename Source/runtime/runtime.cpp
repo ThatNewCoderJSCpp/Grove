@@ -1262,7 +1262,7 @@ public:
         m_last_activity = std::chrono::steady_clock::now();
         if (m_blocked && m_blocked()) {
             if (e.type == WindowEventType::MouseClick && m_on_blocked) m_on_blocked();
-            if (e.type == WindowEventType::MouseClick || e.type == WindowEventType::MouseRelease || e.type == WindowEventType::MouseDoubleClick || e.type == WindowEventType::KeyPress || e.type == WindowEventType::KeyRelease || e.type == WindowEventType::TextInput || e.type == WindowEventType::MouseScroll || e.type == WindowEventType::FilesDropped) return;
+            if (e.type == WindowEventType::MouseClick || e.type == WindowEventType::MouseRelease || e.type == WindowEventType::MouseDoubleClick || e.type == WindowEventType::KeyPress || e.type == WindowEventType::KeyRelease || e.type == WindowEventType::TextInput || e.type == WindowEventType::MouseScroll || e.type == WindowEventType::FilesDropped || e.type == WindowEventType::DragEnter || e.type == WindowEventType::DragOver) return;
             if (e.type == WindowEventType::MouseMove) {
                 m_mouse_x = static_cast<float>(e.x);
                 m_mouse_y = static_cast<float>(e.y);
@@ -1284,6 +1284,23 @@ public:
                 m_mouse_x = px;
                 m_mouse_y = py;
                 dispatch(hit_element(px, py), ev);
+                poke();
+                break;
+            }
+            case WindowEventType::DragEnter:
+            case WindowEventType::DragOver: {
+                if (m_context.owner) break;
+                Event ev = pointer_event("drag_over", px, py, 0);
+                m_mouse_x = px;
+                m_mouse_y = py;
+                dispatch(hit_element(px, py), ev);
+                poke();
+                break;
+            }
+            case WindowEventType::DragLeave: {
+                Event ev = pointer_event("drag_leave", m_mouse_x, m_mouse_y, 0);
+                const Node* body = document().first_by_tag("body");
+                dispatch(body ? body : &m_window, ev);
                 poke();
                 break;
             }
@@ -10476,7 +10493,7 @@ private:
     void install_listeners(WindowHost& host) {
         using fizmo::windows::WindowEventType;
         WindowHost* raw = &host;
-        for (const WindowEventType type : { WindowEventType::MouseClick, WindowEventType::MouseRelease, WindowEventType::MouseMove, WindowEventType::MouseDoubleClick, WindowEventType::MouseScroll, WindowEventType::KeyPress, WindowEventType::KeyRelease, WindowEventType::TextInput, WindowEventType::FilesDropped }) {
+        for (const WindowEventType type : { WindowEventType::MouseClick, WindowEventType::MouseRelease, WindowEventType::MouseMove, WindowEventType::MouseDoubleClick, WindowEventType::MouseScroll, WindowEventType::KeyPress, WindowEventType::KeyRelease, WindowEventType::TextInput, WindowEventType::FilesDropped, WindowEventType::DragEnter, WindowEventType::DragOver, WindowEventType::DragLeave }) {
             host.window->add_event_listener(type, [raw](const fizmo::windows::WindowEvent& e) { raw->view->on_event(e); });
         }
         host.window->set_drop_enabled(true);
