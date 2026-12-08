@@ -1369,7 +1369,14 @@ void test_walnut_highlight_detail() {
     CHECK(kind_of(tc, c, "this") == K::ThisKeyword && kind_of(tc, c, "self") == K::SelfKeyword && kind_of(tc, c, "true") == K::Constant);
     const std::string d = "operator(+) function(const Vec&: other) const -> Vec {";
     auto td = grove::highlight_code_line(grove::CodeLanguage::Walnut, d, st);
-    CHECK(kind_of(td, d, "(+)") == K::OverloadedOperator && kind_of(td, d, "other") == K::Declaration && kind_of(td, d, "->") == K::BuiltinOperator);
+    CHECK(kind_of(td, d, "+") == K::OverloadedOperator && kind_of(td, d, "(") == K::Plain && kind_of(td, d, ")") == K::Plain);
+    CHECK(kind_of(td, d, "other") == K::Declaration && kind_of(td, d, "->") == K::BuiltinOperator);
+    const std::string d2 = "constexpr operator(()) function(const self&) -> T {";
+    auto td2 = grove::highlight_code_line(grove::CodeLanguage::Walnut, d2, st);
+    CHECK(kind_of(td2, d2, "()") == K::OverloadedOperator && kind_of(td2, d2, "(") == K::Plain && kind_of(td2, d2, ")", 1) == K::Plain);
+    const std::string d3 = "constexpr operator(bool) function(const self&) noexcept {";
+    auto td3 = grove::highlight_code_line(grove::CodeLanguage::Walnut, d3, st);
+    CHECK(kind_of(td3, d3, "bool") == K::BuiltinType && kind_of(td3, d3, "(") == K::Plain);
     const std::string e = "} end function scale";
     auto te = grove::highlight_code_line(grove::CodeLanguage::Walnut, e, st);
     CHECK(kind_of(te, e, "end") == K::ControlKeyword && kind_of(te, e, "function") == K::Keyword && kind_of(te, e, "scale") == K::Function);
