@@ -560,7 +560,30 @@ struct CodeEditor {
     float sticky_x = 0;
     float sticky_y = 0;
     float sticky_w = 0;
+    std::uint64_t blink_key = 0;
+    std::chrono::steady_clock::time_point blink_from{};
 };
+
+constexpr float kScrollbarRest = 6.0f;
+constexpr float kScrollbarHot = 12.0f;
+constexpr float kScrollbarInset = 2.0f;
+constexpr float kScrollbarReach = 18.0f;
+
+float scrollbar_size(bool held) noexcept { return held ? kScrollbarHot : kScrollbarRest; }
+
+std::optional<double> caret_blink_ms(std::string_view value) {
+    std::string v;
+    for (char c : value) {
+        if (c != ' ' && c != '\t') v += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (v.empty() || v == "true" || v == "on") return 530.0;
+    if (v == "false" || v == "off" || v == "none" || v == "solid") return std::nullopt;
+    if (v.size() > 2 && v.compare(v.size() - 2, 2, "ms") == 0) v.resize(v.size() - 2);
+    char* end = nullptr;
+    const double ms = std::strtod(v.c_str(), &end);
+    if (end == v.c_str() || !std::isfinite(ms) || ms <= 0.0) return std::nullopt;
+    return std::clamp(ms, 50.0, 5000.0);
+}
 
 struct Scroller {
     const Node* node = nullptr;
@@ -1172,6 +1195,8 @@ public:
         m_boxes.clear();
         m_opacity.clear();
         m_scrollers.clear();
+        m_blink_due = std::chrono::steady_clock::time_point::max();
+        m_blink_node = nullptr;
         m_clips.clear();
         m_code_laid.clear();
         const bark::ComputedStyle& style = style_of(m_window);
@@ -1308,12 +1333,14 @@ public:
                 Event ev = pointer_event("drag_over", px, py, 0);
                 m_mouse_x = px;
                 m_mouse_y = py;
+                hover_at(px, py);
                 dispatch(hit_element(px, py), ev);
                 poke();
                 break;
             }
             case WindowEventType::DragLeave: {
                 Event ev = pointer_event("drag_leave", m_mouse_x, m_mouse_y, 0);
+                update_chain(m_hover, nullptr, StateHover, "mouse_enter", "mouse_leave");
                 const Node* body = document().first_by_tag("body");
                 dispatch(body ? body : &m_window, ev);
                 poke();
@@ -6172,11 +6199,12 @@ private:
             muted.set_fg_color(with_alpha(fg, 0.45));
             push_text(text_x, inner_y, view_w, lh, element.attribute_or("placeholder", ""), muted);
         }
-        if (focused) {
+        if (focused && caret_visible(element, ed, cursors)) {
+            const Color caret_color = with_alpha(to_color(style.color("caret-color").value_or(bark::Rgba{ accent.red(), accent.green(), accent.blue(), accent.alpha() })), fade);
             for (const CodeCursor& cur : cursors) {
                 const float cx = text_x + static_cast<float>(code_display_column(ed.buffer.line(cur.caret.line), cur.caret.column, ed.tab_size)) * cw - ed.scroll_x;
                 const float cy = inner_y + static_cast<float>(cur.caret.line) * lh - ed.scroll_y;
-                push_rect(DrawOp::Kind::Fill, cx - 1, cy + 1, 2, lh - 2, accent);
+                push_rect(DrawOp::Kind::Fill, cx - 1, cy + 1, 2, lh - 2, caret_color);
             }
         }
         pop_clip();
@@ -6247,8 +6275,9 @@ private:
             const float thumb = std::max(24.0f, track * inner_h / (content_h));
             const float ty = inner_y + (track - thumb) * (ed.scroll_y / max_y);
             const bool held = m_bar_drag.node == &element || (m_bar_hot.node == &element && !m_bar_hot.horizontal);
-            push_rect(DrawOp::Kind::Fill, x + w - (held ? 8 : 7), ty, held ? 6 : 4, thumb, with_alpha(fg, held ? 0.45 : 0.25), 1, 2);
-            code_bar.bar_x = x + w - 13;
+            const float size = scrollbar_size(held);
+            push_rect(DrawOp::Kind::Fill, x + w - kScrollbarInset - size, ty, size, thumb, with_alpha(fg, held ? 0.5 : 0.3), 1, size / 2.0f);
+            code_bar.bar_x = x + w - kScrollbarReach;
             code_bar.track_y = inner_y;
             code_bar.track_h = track;
             code_bar.thumb_h = thumb;
@@ -7025,8 +7054,9 @@ private:
                     const float thumb = std::max(20.0f, track * track / (track + max_scroll_x));
                     const float tx = bx + (track - thumb) * (sx / max_scroll_x);
                     const bool held = (m_bar_drag.node == &element && m_bar_drag.horizontal) || (m_bar_hot.node == &element && m_bar_hot.horizontal);
-                    push_rect(DrawOp::Kind::Fill, tx, bottom - (held ? 7 : 6), thumb, held ? 6 : 4, with_alpha(raw_text_color(element), held ? 0.45 : 0.25), 1, 2);
-                    hbar = Rect{ bx, bottom - 10, track, thumb };
+                    const float size = scrollbar_size(held);
+                    push_rect(DrawOp::Kind::Fill, tx, bottom - kScrollbarInset - size, thumb, size, with_alpha(raw_text_color(element), held ? 0.5 : 0.3), 1, size / 2.0f);
+                    hbar = Rect{ bx, bottom - kScrollbarReach, track, thumb };
                 }
             }
             float max_scroll = 0.0f;
@@ -7063,8 +7093,9 @@ private:
                     const float thumb = std::max(20.0f, track * track / (track + max_scroll));
                     const float ty = top + (track - thumb) * (s / max_scroll);
                     const bool held = (m_bar_drag.node == &element && !m_bar_drag.horizontal) || (m_bar_hot.node == &element && !m_bar_hot.horizontal);
-                    push_rect(DrawOp::Kind::Fill, bx + bw - (held ? 7 : 6), ty, held ? 6 : 4, thumb, with_alpha(raw_text_color(element), held ? 0.45 : 0.25), 1, 2);
-                    vbar = Rect{ bx + bw - 12, top, track, thumb };
+                    const float size = scrollbar_size(held);
+                    push_rect(DrawOp::Kind::Fill, bx + bw - kScrollbarInset - size, ty, size, thumb, with_alpha(raw_text_color(element), held ? 0.5 : 0.3), 1, size / 2.0f);
+                    vbar = Rect{ bx + bw - kScrollbarReach, top, track, thumb };
                 }
             }
             if (scrolls || scrolls_x) {
@@ -7155,6 +7186,35 @@ private:
                 dispatch(*it, e);
             }
         }
+    }
+
+    bool caret_visible(const Node& element, CodeEditor& ed, const std::vector<CodeCursor>& cursors) {
+        const std::optional<double> period = caret_blink_ms(element.attribute_or("caret-blink", ""));
+        if (!element.has_attribute("caret-blink") || !period) return true;
+        std::uint64_t key = 1469598103934665603ull;
+        const auto mix = [&key](std::uint64_t v) {
+            key ^= v;
+            key *= 1099511628211ull;
+        };
+        mix(static_cast<std::uint64_t>(ed.buffer.revision()));
+        mix(reinterpret_cast<std::uintptr_t>(&element));
+        for (const CodeCursor& cur : cursors) {
+            mix(cur.caret.line);
+            mix(cur.caret.column);
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (key != ed.blink_key) {
+            ed.blink_key = key;
+            ed.blink_from = now;
+        }
+        const auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(*period));
+        const auto phase = (now - ed.blink_from) / step;
+        const auto due = ed.blink_from + step * (phase + 1);
+        if (due < m_blink_due) {
+            m_blink_due = due;
+            m_blink_node = &element;
+        }
+        return phase % 2 == 0;
     }
 
     void hover_at(float px, float py) {
@@ -10352,6 +10412,8 @@ private:
     std::string m_cursor;
     std::unordered_map<const Node*, double> m_opacity;
     std::chrono::steady_clock::time_point m_last_activity = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point m_blink_due = std::chrono::steady_clock::time_point::max();
+    const Node* m_blink_node = nullptr;
     std::unordered_map<std::string, float> m_measure;
     std::unordered_map<std::string, float> m_measure_old;
     static constexpr std::size_t k_measure_generation = 32768;
@@ -10394,6 +10456,13 @@ public:
     }
 
     void poke() { m_last_activity = std::chrono::steady_clock::now(); }
+
+    std::chrono::steady_clock::time_point blink_due() const noexcept { return m_blink_due; }
+
+    void blink_tick() {
+        if (m_blink_node && document().is_attached(*m_blink_node)) mutable_node(*m_blink_node).mark_changed(false);
+        m_blink_due = std::chrono::steady_clock::time_point::max();
+    }
 
     bool has_overlay() const noexcept { return m_context.owner != nullptr || m_menu.node != nullptr || m_picker.node != nullptr || m_modal != nullptr; }
 };
@@ -10699,6 +10768,10 @@ public:
             if (m_doc.events().quit_requested()) break;
             reconcile();
             if (!host_for(&m_main)) break;
+            const Clock::time_point blink_now = Clock::now();
+            for (const auto& h : m_hosts) {
+                if (h->view->blink_due() <= blink_now) h->view->blink_tick();
+            }
             bool quiet = true;
             for (const auto& h : m_hosts) quiet = quiet && h->view->idle();
             const Clock::time_point before = Clock::now();
@@ -10731,6 +10804,7 @@ public:
                     next = std::min(next, std::max(timer_at, soonest));
                 }
             }
+            for (const auto& h : m_hosts) next = std::min(next, h->view->blink_due());
             const Clock::time_point now = Clock::now();
             if (next < now) next = now;
             else std::this_thread::sleep_until(next);

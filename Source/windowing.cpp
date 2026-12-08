@@ -157,6 +157,10 @@ Node* create_popup(Document& document, Node* owner, const PopupOptions& options)
         if (Event* e = document.events().current_event()) anchor = e->target;
     }
     Node* parent = window_of(document, anchor);
+    while (parent && parent != main_window(document) && is_popup(*parent) && parent->has_attribute("answered")) {
+        Node* up = owner_window(document, *parent);
+        parent = up ? up : main_window(document);
+    }
     if (!parent) return nullptr;
 
     const std::string kind = normalize_kind(options.kind);

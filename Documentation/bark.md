@@ -341,6 +341,7 @@ Grove ships a small default sheet first: heading sizes and weights, `display: no
 | `zoom` | `body`, `window` | scales every `px` and `pt` length, font size and image in the window: `zoom: 1.25` (or `125%`) makes everything a quarter bigger. Viewport units are already relative to the window, so they don't change |
 | `appearance` | `input_bool` | `checkbox` (default) or `switch` |
 | `accent-color` | inputs | checked boxes and radios, slider fill and thumb, focused border, the caret and selection of `input_code` |
+| `caret-color` | `input_code`, `terminal` | color of the caret; `input_code` falls back to `accent-color`, a terminal to its text color |
 | `gap` | blocks, `row` | extra space after a block; space between the items of a row |
 | `flex-wrap` | `row` | `nowrap` (default) keeps every item on one line; `wrap` moves items that don't fit onto the next line, like CSS. An item without a fixed width wraps once it can't keep its `min-width` (80px when it has none) |
 | `row-gap` | `row` | space between the lines of a wrapping row (default: the `gap`) |
