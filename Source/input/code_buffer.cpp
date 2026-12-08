@@ -709,7 +709,7 @@ void CodeBuffer::backspace(bool word) {
         const std::string& l = m_lines[m_caret.line];
         const char left = l[m_caret.column - 1];
         const char right = m_caret.column < l.size() ? l[m_caret.column] : '\0';
-        if ((left == '(' && right == ')') || (left == '[' && right == ']') || (left == '{' && right == '}') || (left == '"' && right == '"') || (left == '\'' && right == '\'')) {
+        if ((left == '(' && right == ')') || (left == '[' && right == ']') || (left == '{' && right == '}') || (left == '"' && right == '"') || (left == '\'' && right == '\'') || (left == '`' && right == '`')) {
             remember(EditKind::Deleting);
             erase_range(CodePos{ m_caret.line, m_caret.column - 1 }, CodePos{ m_caret.line, m_caret.column + 1 });
             m_caret = m_anchor = CodePos{ m_caret.line, m_caret.column - 1 };

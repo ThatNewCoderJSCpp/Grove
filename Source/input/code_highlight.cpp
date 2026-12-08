@@ -820,13 +820,34 @@ std::vector<CodeToken> highlight_walnut(std::string_view line, CodeLineState& st
             }
             if (word == "operator") {
                 const std::size_t open = skip_spaces(line, end);
-                const std::size_t close = open < n && line[open] == '(' ? line.find(')', open) : std::string_view::npos;
-                if (close != std::string_view::npos) {
-                    push(out, i, end, CodeTokenKind::Keyword);
-                    push(out, end, open, CodeTokenKind::Plain);
-                    push(out, open, close + 1, CodeTokenKind::OverloadedOperator);
-                    i = close + 1;
-                    continue;
+                if (open < n && line[open] == '(') {
+                    const std::size_t inner = skip_spaces(line, open + 1);
+                    if (inner < n && (ascii_ident_start(line[inner]) || line[inner] == ':')) {
+                        push(out, i, end, CodeTokenKind::Keyword);
+                        push(out, end, open + 1, CodeTokenKind::Plain);
+                        i = open + 1;
+                        continue;
+                    }
+                    std::size_t close = std::string_view::npos;
+                    int depth = 0;
+                    for (std::size_t k = open; k < n; ++k) {
+                        if (line[k] == '(') ++depth;
+                        else if (line[k] == ')' && --depth == 0) {
+                            close = k;
+                            break;
+                        }
+                    }
+                    if (close == std::string_view::npos && inner + 1 < n && line.compare(inner, 2, "()") == 0) close = line.find(')', inner + 2);
+                    if (close != std::string_view::npos) {
+                        std::size_t last = close;
+                        while (last > inner && (line[last - 1] == ' ' || line[last - 1] == '\t')) --last;
+                        push(out, i, end, CodeTokenKind::Keyword);
+                        push(out, end, inner, CodeTokenKind::Plain);
+                        push(out, inner, last, CodeTokenKind::OverloadedOperator);
+                        push(out, last, close + 1, CodeTokenKind::Plain);
+                        i = close + 1;
+                        continue;
+                    }
                 }
             }
             if (word == "extern") {

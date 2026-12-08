@@ -831,6 +831,20 @@ struct CodeHover {
     float scroll = 0;
     float max_scroll = 0;
     std::string shown_text;
+    bool pinned = false;
+    Rect pinned_panel;
+};
+
+struct CodeSignature {
+    const Node* node = nullptr;
+    bool shown = false;
+    std::size_t line = 0;
+    std::size_t column = 0;
+    std::size_t active = 0;
+    std::string list;
+    std::string dismissed;
+    Rect panel;
+    std::vector<std::pair<Rect, int>> arrows;
 };
 
 struct Hit {
@@ -1178,6 +1192,7 @@ public:
         layout_modals(r, w, h);
         layout_code_hover(r, w, h);
         layout_completion(r, w, h);
+        layout_code_signature(r, w, h);
         layout_picker(r, w, h);
         layout_menu(r, w, h);
         layout_context(r, w, h);
@@ -4957,6 +4972,65 @@ private:
         dispatch(node, done);
     }
 
+    static bool pair_word_char(char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80;
+    }
+
+    static bool attribute_on(const Node& node, const char* name) {
+        const std::string v = node.attribute_or(name, "false");
+        return !v.empty() && v != "false" && v != "0" && v != "off";
+    }
+
+    bool code_auto_pair(const Node& node, CodeEditor& ed, char typed) {
+        CodeBuffer& buf = ed.buffer;
+        if (buf.has_extra_cursors()) return false;
+        const bool quotes = attribute_on(node, "close-quotes");
+        const bool brackets = attribute_on(node, "close-brackets");
+        const bool interpolation = attribute_on(node, "close-interpolation");
+        const bool is_quote = typed == '"' || typed == '\'' || typed == '`';
+        const bool is_open = typed == '(' || typed == '[' || typed == '{';
+        const bool is_close = typed == ')' || typed == ']' || typed == '}';
+        if (!is_quote && !is_open && !is_close) return false;
+        const CodePos caret = buf.caret();
+        const std::string& line = buf.line(caret.line);
+        const char before = caret.column > 0 && caret.column <= line.size() ? line[caret.column - 1] : '\0';
+        const char after = caret.column < line.size() ? line[caret.column] : '\0';
+        const bool interp = typed == '{' && before == '$' && interpolation;
+        if (buf.has_selection()) {
+            if (!(is_quote && quotes) && !(is_open && (brackets || interp))) return false;
+            const auto [a, b] = buf.selection();
+            if (a.line != b.line) return false;
+            const std::string inner = buf.line(a.line).substr(a.column, b.column - a.column);
+            const char close = typed == '(' ? ')' : typed == '[' ? ']' : typed == '{' ? '}' : typed;
+            buf.insert(std::string(1, typed) + inner + std::string(1, close));
+            buf.select(CodePos{ a.line, a.column + 1 }, CodePos{ a.line, a.column + 1 + inner.size() });
+            return true;
+        }
+        if (is_close) {
+            if (after != typed || !(brackets || (typed == '}' && interpolation))) return false;
+            buf.set_caret(CodePos{ caret.line, caret.column + 1 });
+            return true;
+        }
+        if (is_quote) {
+            if (!quotes) return false;
+            if (after == typed) {
+                buf.set_caret(CodePos{ caret.line, caret.column + 1 });
+                return true;
+            }
+            if (before == '\\' || pair_word_char(before) || before == typed) return false;
+            if (after != '\0' && !std::isspace(static_cast<unsigned char>(after)) && after != ')' && after != ']' && after != '}' && after != ',' && after != ';' && after != ':') return false;
+            buf.insert(std::string(2, typed));
+            buf.set_caret(CodePos{ caret.line, caret.column + 1 });
+            return true;
+        }
+        if (!brackets && !interp) return false;
+        if (after != '\0' && !std::isspace(static_cast<unsigned char>(after)) && after != ')' && after != ']' && after != '}' && after != ',' && after != ';' && after != '"' && after != '\'' && after != '`') return false;
+        const char close = typed == '(' ? ')' : typed == '[' ? ']' : '}';
+        buf.insert(std::string(1, typed) + std::string(1, close));
+        buf.set_caret(CodePos{ caret.line, caret.column + 1 });
+        return true;
+    }
+
     void after_code_typing(const Node* node, const std::string& typed) {
         if (!node || typed.empty() || !completion_enabled(*node)) return;
         CodeEditor& ed = m_code[node];
@@ -7632,6 +7706,7 @@ private:
 
     void mouse_down(float px, float py) {
         if (completion_click(px, py)) return;
+        if (signature_click(px, py)) return;
         if (code_hover_click(px, py)) return;
         hide_code_hover();
         if (m_menu.node) {
@@ -7966,6 +8041,11 @@ private:
             if (clean.empty()) return;
             CodeEditor& ed = m_code[m_code_focus];
             ed.column_mode = false;
+            if (clean.size() == 1 && code_auto_pair(*m_code_focus, ed, clean[0])) {
+                code_changed(m_code_focus, clean);
+                after_code_typing(m_code_focus, clean);
+                return;
+            }
             ed.buffer.insert(clean);
             code_changed(m_code_focus, clean);
             after_code_typing(m_code_focus, clean);
@@ -8614,6 +8694,7 @@ private:
             }
         }
         if (m_code_focus) {
+            if (signature_key(key, mods)) return;
             if (completion_key(key, mods)) return;
             code_key(key, mods, e.physical_key);
             if (m_code_focus) after_code_key(key);
@@ -8985,10 +9066,12 @@ private:
         h.scroll = 0;
         h.max_scroll = 0;
         h.shown_text.clear();
+        h.pinned = false;
     }
 
     void code_hover_move(float px, float py) {
         CodeHover& h = m_code_hover;
+        if (h.requested && h.pinned && Rect{ h.pinned_panel.x - 6, h.pinned_panel.y - 6, h.pinned_panel.w + 12, h.pinned_panel.h + 12 }.contains(px, py)) return;
         if (h.shown) {
             const float left = std::min(h.anchor.x, h.panel.x) - 4.0f;
             const float top = std::min(h.anchor.y, h.panel.y) - 4.0f;
@@ -9295,7 +9378,7 @@ private:
             y += prose_h;
         }
         if (items.empty()) return;
-        const float panel_w = std::min(max_w, widest) + pad * 2.0f;
+        float panel_w = std::min(max_w, widest) + pad * 2.0f;
         const std::optional<std::int64_t> wanted_h = parse_integer(h.node->attribute_or("hover-height", ""));
         const float limit_h = wanted_h && *wanted_h > 0 ? static_cast<float>(std::max<std::int64_t>(60, *wanted_h)) : view_h * 0.6f;
         const float panel_h = std::min(std::min(limit_h, std::max(60.0f, view_h - 8.0f)), y + pad * 2.0f);
@@ -9305,7 +9388,13 @@ private:
         float py = h.anchor.y - 4.0f - panel_h;
         if (py < std::max(4.0f, ed.text_y - 4.0f)) py = h.anchor.y + h.anchor.h + 4.0f;
         py = std::clamp(py, 4.0f, std::max(4.0f, view_h - panel_h - 4.0f));
+        if (h.pinned) {
+            panel_w = std::max(panel_w, std::min(h.pinned_panel.w, std::max(160.0f, view_w - 8.0f)));
+            px = std::clamp(h.pinned_panel.x, 4.0f, std::max(4.0f, view_w - panel_w - 4.0f));
+            py = std::clamp(h.pinned_panel.y, 4.0f, std::max(4.0f, view_h - panel_h - 4.0f));
+        }
         h.panel = Rect{ px, py, panel_w, panel_h };
+        if (h.pinned) h.pinned_panel = Rect{ px, py, panel_w, std::max(panel_h, h.pinned_panel.h) };
         push_rect(DrawOp::Kind::Fill, px + 2, py + 3, panel_w, panel_h, Color(0, 0, 0, 70), 1, 6);
         push_rect(DrawOp::Kind::Fill, px, py, panel_w, panel_h, panel_bg, 1, 6);
         push_rect(DrawOp::Kind::Stroke, px, py, panel_w, panel_h, with_alpha(fg, 0.22), 1, 6);
@@ -9341,6 +9430,299 @@ private:
         h.shown = true;
     }
 
+    struct SignatureEntry {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+        std::string text;
+    };
+
+    struct SignatureData {
+        std::size_t line = 0;
+        std::size_t column = 0;
+        std::size_t active = 0;
+        std::vector<SignatureEntry> entries;
+        std::string docs;
+        std::string list;
+        std::string key;
+    };
+
+    static std::optional<SignatureData> parse_signature(const std::string& attr) {
+        if (attr.empty()) return std::nullopt;
+        std::istringstream in(attr);
+        std::string head;
+        if (!std::getline(in, head)) return std::nullopt;
+        SignatureData d;
+        {
+            std::istringstream h(head);
+            if (!(h >> d.line >> d.column >> d.active) || d.line == 0 || d.column == 0) return std::nullopt;
+        }
+        --d.line;
+        --d.column;
+        std::string row;
+        bool docs = false;
+        while (std::getline(in, row)) {
+            if (!row.empty() && row.back() == '\r') row.pop_back();
+            if (docs) {
+                d.docs += row + "\n";
+                continue;
+            }
+            if (row.empty()) {
+                docs = true;
+                continue;
+            }
+            const std::size_t tab = row.find('\t');
+            if (tab == std::string::npos) continue;
+            SignatureEntry e;
+            std::istringstream nums(row.substr(0, tab));
+            if (!(nums >> e.begin >> e.end)) continue;
+            e.text = row.substr(tab + 1);
+            e.begin = std::min(e.begin, e.text.size());
+            e.end = std::clamp(e.end, e.begin, e.text.size());
+            d.list += e.text + "\n";
+            d.entries.push_back(std::move(e));
+        }
+        if (d.entries.empty()) return std::nullopt;
+        d.key = std::to_string(d.line) + ":" + std::to_string(d.column) + "|" + d.list;
+        return d;
+    }
+
+    bool signature_key(fizmo::input::Key key, fizmo::input::Modifiers mods) {
+        using fizmo::input::Key;
+        using fizmo::input::Modifiers;
+        CodeSignature& sg = m_signature;
+        if (!sg.shown || sg.node != m_code_focus) return false;
+        const bool alt = fizmo::input::has(mods, Modifiers::Alt);
+        const bool ctrl = fizmo::input::has(mods, Modifiers::Control) || fizmo::input::has(mods, Modifiers::Meta);
+        if (key == Key::Escape && !(m_complete.open && m_complete.node == m_code_focus)) {
+            const std::optional<SignatureData> d = parse_signature(sg.node->attribute_or("signature", ""));
+            sg.dismissed = d ? std::to_string(d->line) + ":" + std::to_string(d->column) : std::string();
+            sg.shown = false;
+            poke();
+            return true;
+        }
+        if (alt && !ctrl && (key == Key::Up || key == Key::Down)) {
+            flip_signature(key == Key::Up ? -1 : 1);
+            return true;
+        }
+        return false;
+    }
+
+    void flip_signature(int step) {
+        CodeSignature& sg = m_signature;
+        if (!sg.node) return;
+        const std::optional<SignatureData> d = parse_signature(sg.node->attribute_or("signature", ""));
+        if (!d || d->entries.size() < 2) return;
+        const std::size_t n = d->entries.size();
+        sg.active = step < 0 ? (sg.active + n - 1) % n : (sg.active + 1) % n;
+        Event e;
+        e.type = "signature";
+        e.bubbles = true;
+        e.x = static_cast<double>(sg.active);
+        dispatch(sg.node, e);
+        poke();
+    }
+
+    bool signature_click(float px, float py) {
+        CodeSignature& sg = m_signature;
+        if (!sg.shown || !sg.panel.contains(px, py)) return false;
+        for (const auto& [rect, step] : sg.arrows) {
+            if (rect.contains(px, py)) {
+                flip_signature(step);
+                break;
+            }
+        }
+        return true;
+    }
+
+    void layout_code_signature(fizmo::graphics::Renderer& r, float view_w, float view_h) {
+        CodeSignature& sg = m_signature;
+        sg.shown = false;
+        sg.arrows.clear();
+        const Node* node = m_code_focus;
+        if (!node || !document().is_attached(*node)) return;
+        const std::optional<SignatureData> d = parse_signature(node->attribute_or("signature", ""));
+        if (!d) {
+            sg.dismissed.clear();
+            return;
+        }
+        const std::string anchor_key = std::to_string(d->line) + ":" + std::to_string(d->column);
+        if (!sg.dismissed.empty() && sg.dismissed == anchor_key) return;
+        sg.dismissed.clear();
+        if (sg.node != node || sg.list != d->key) {
+            sg.node = node;
+            sg.list = d->key;
+            sg.active = d->active;
+        }
+        if (sg.active >= d->entries.size()) sg.active = 0;
+        const auto found = m_code.find(node);
+        if (found == m_code.end()) return;
+        CodeEditor& ed = found->second;
+        const CodePos caret = ed.buffer.caret();
+        if (caret.line >= ed.buffer.line_count()) return;
+        const SignatureEntry& entry = d->entries[sg.active];
+
+        const bark::ComputedStyle& style = style_of(*node);
+        const Color fg = raw_text_color(*node);
+        const Color accent = accent_color(*node);
+        const Color editor_bg = to_color(style.color("background").value_or(bark::Rgba{ 30, 30, 46, 255 }));
+        const std::optional<bark::Rgba> hover_bg = style.color("code-hover");
+        const Color panel_bg = hover_bg ? to_color(*hover_bg) : mix(editor_bg, fg, 0.06f);
+        fizmo::text::TextStyle mono = text_style(*node);
+        if (!style.get("font-family")) mono.set_font(fizmo::text::to_font(fizmo::text::MonospaceFont::CascadiaMono));
+        mono.set_size(std::max(10.0, mono.size() * 0.92));
+        mono.set_bold(false);
+        mono.set_italic(false);
+        mono.set_underline(false);
+        mono.set_strikethrough(false);
+        mono.set_fg_color(fg);
+        fizmo::text::TextStyle prose(std::max(11.0, mono.size() * 0.95), with_alpha(fg, 0.85));
+        fizmo::text::TextStyle muted = prose;
+        muted.set_fg_color(with_alpha(fg, 0.6));
+        fizmo::text::TextStyle arrow = prose;
+        arrow.set_fg_color(accent);
+        arrow.set_bold(true);
+        const std::vector<CodeTokenLook> looks = code_token_looks(style);
+        const CodeLanguage lang = code_language_from_name(node->attribute_or("language", "plain"));
+        const std::optional<bark::Rgba> param_rgba = style.color("code-active-parameter");
+        const Color param_color = param_rgba ? to_color(*param_rgba) : accent;
+
+        struct Piece {
+            float x = 0;
+            float y = 0;
+            float w = 0;
+            float h = 0;
+            std::string text;
+            fizmo::text::TextStyle style;
+            bool active = false;
+            int arrow = 0;
+        };
+        std::vector<Piece> pieces;
+        const float pad = 7.0f;
+        const float wanted_w = static_cast<float>(std::max<std::int64_t>(200, parse_integer(node->attribute_or("hover-width", "")).value_or(900)));
+        const float max_w = std::min(wanted_w, std::max(200.0f, view_w - 24.0f));
+        const float mono_h = line_height(r, mono);
+        const float prose_h = line_height(r, prose) + 2.0f;
+        float y = 0;
+        float widest = 0;
+        float x = 0;
+        if (d->entries.size() > 1) {
+            const std::string left = "\xE2\x80\xB9";
+            const std::string right = "\xE2\x80\xBA";
+            const std::string count = " " + std::to_string(sg.active + 1) + " of " + std::to_string(d->entries.size()) + " ";
+            const float lw = text_width(r, left, arrow) + 6.0f;
+            const float cw = text_width(r, count, muted);
+            const float rw = text_width(r, right, arrow) + 6.0f;
+            pieces.push_back(Piece{ 0, 0, lw, prose_h, left, arrow, false, -1 });
+            pieces.push_back(Piece{ lw, 0, cw, prose_h, count, muted, false, 0 });
+            pieces.push_back(Piece{ lw + cw, 0, rw, prose_h, right, arrow, false, 1 });
+            widest = lw + cw + rw;
+            y += prose_h;
+        }
+        {
+            const std::string shown = entry.text;
+            CodeLineState state;
+            std::vector<std::size_t> cuts;
+            for (const CodeToken& t : highlight_code_line(lang, shown, state)) {
+                std::vector<std::size_t> edges = { t.begin, t.end };
+                if (entry.begin > t.begin && entry.begin < t.end) edges.insert(edges.end() - 1, entry.begin);
+                if (entry.end > t.begin && entry.end < t.end && entry.end != entry.begin) edges.insert(edges.end() - 1, entry.end);
+                std::sort(edges.begin(), edges.end());
+                for (std::size_t k = 0; k + 1 < edges.size(); ++k) {
+                    const std::size_t b = edges[k];
+                    const std::size_t e = edges[k + 1];
+                    if (e <= b) continue;
+                    std::string text = shown.substr(b, e - b);
+                    const bool active = entry.end > entry.begin && b >= entry.begin && e <= entry.end;
+                    fizmo::text::TextStyle st = mono;
+                    const CodeTokenLook& look = looks[static_cast<std::size_t>(t.kind)];
+                    if (look.italic) st.set_italic(true);
+                    st.set_fg_color(look.color.value_or(fg));
+                    if (active) {
+                        st.set_bold(true);
+                        st.set_fg_color(param_color);
+                    } else if (look.bold) {
+                        st.set_bold(true);
+                    }
+                    float w = text_width(r, text, st);
+                    if (x + w > max_w && x > 0) {
+                        widest = std::max(widest, x);
+                        y += mono_h;
+                        x = text_width(r, "    ", mono);
+                        const std::size_t keep = text.find_first_not_of(' ');
+                        if (keep == std::string::npos) continue;
+                        text = text.substr(keep);
+                        w = text_width(r, text, st);
+                    }
+                    pieces.push_back(Piece{ x, y, w, mono_h, text, st, active, 0 });
+                    x += w;
+                }
+            }
+            widest = std::max(widest, x);
+            y += mono_h;
+        }
+        if (!d->docs.empty()) {
+            y += 4.0f;
+            std::istringstream lines(d->docs);
+            std::string row;
+            while (std::getline(lines, row)) {
+                x = 0;
+                std::istringstream words(row);
+                std::string w;
+                bool any = false;
+                while (words >> w) {
+                    const float ww = text_width(r, w + " ", prose);
+                    if (x > 0 && x + ww > max_w) {
+                        widest = std::max(widest, x);
+                        x = 0;
+                        y += prose_h;
+                    }
+                    pieces.push_back(Piece{ x, y, ww, prose_h, w + " ", prose, false, 0 });
+                    x += ww;
+                    any = true;
+                }
+                widest = std::max(widest, x);
+                if (any) y += prose_h;
+            }
+        }
+        const float panel_w = std::min(max_w, widest) + pad * 2.0f;
+        const float panel_h = std::min(view_h * 0.45f, y + pad * 2.0f);
+        const std::string& row = ed.buffer.line(caret.line);
+        const std::string& open_row = d->line < ed.buffer.line_count() ? ed.buffer.line(d->line) : row;
+        const std::size_t anchor_line = d->line < ed.buffer.line_count() ? std::min(d->line, caret.line) : caret.line;
+        const float ax = ed.text_x + static_cast<float>(code_display_column(open_row, std::min(d->column, open_row.size()), ed.tab_size)) * ed.char_w - ed.scroll_x - pad;
+        (void)row;
+        const float line_top = ed.text_y + static_cast<float>(anchor_line) * ed.line_h - ed.scroll_y;
+        const float caret_bottom = ed.text_y + static_cast<float>(caret.line + 1) * ed.line_h - ed.scroll_y;
+        if (caret_bottom < ed.text_y || line_top > ed.text_y + ed.view_h) return;
+        float px = std::clamp(ax, 4.0f, std::max(4.0f, view_w - panel_w - 4.0f));
+        float py = line_top - 3.0f - panel_h;
+        if (py < 4.0f) {
+            py = caret_bottom + 3.0f;
+            if (m_complete.open && m_complete.node == node && m_complete.panel.y >= caret_bottom) py = m_complete.panel.y + m_complete.panel.h + 3.0f;
+        }
+        py = std::clamp(py, 4.0f, std::max(4.0f, view_h - panel_h - 4.0f));
+        sg.panel = Rect{ px, py, panel_w, panel_h };
+        push_rect(DrawOp::Kind::Fill, px + 2, py + 3, panel_w, panel_h, Color(0, 0, 0, 70), 1, 6);
+        push_rect(DrawOp::Kind::Fill, px, py, panel_w, panel_h, panel_bg, 1, 6);
+        push_rect(DrawOp::Kind::Stroke, px, py, panel_w, panel_h, with_alpha(fg, 0.22), 1, 6);
+        push_clip(Rect{ px + 1, py + 1, panel_w - 2, panel_h - 2 });
+        for (Piece& p : pieces) {
+            const float ix = px + pad + p.x;
+            const float iy = py + pad + p.y;
+            if (iy > py + panel_h) continue;
+            if (p.active) push_rect(DrawOp::Kind::Fill, ix - 1, iy + 1, p.w + 2, p.h - 2, with_alpha(param_color, 0.16), 1, 3);
+            if (p.arrow != 0) {
+                const Rect hit{ ix - 2, iy, p.w + 4, p.h };
+                if (hit.contains(m_mouse_x, m_mouse_y)) push_rect(DrawOp::Kind::Fill, hit.x, hit.y, hit.w, hit.h, with_alpha(fg, 0.1), 1, 3);
+                sg.arrows.emplace_back(hit, p.arrow);
+            }
+            const float ty = iy + (p.h - line_height(r, p.style)) / 2.0f;
+            push_text(ix + (p.arrow != 0 ? 3.0f : 0.0f), ty, p.w + 4.0f, p.h, p.text, p.style);
+        }
+        pop_clip();
+        sg.shown = true;
+    }
+
     bool code_hover_click(float px, float py) {
         CodeHover& h = m_code_hover;
         if (!h.shown || !h.panel.contains(px, py)) return false;
@@ -9349,6 +9731,8 @@ private:
             Event e;
             e.type = "hover_action";
             e.key = action;
+            h.pinned = true;
+            h.pinned_panel = h.panel;
             e.x = static_cast<double>(h.pos.line + 1);
             e.y = static_cast<double>(h.pos.column + 1);
             dispatch(h.node, e);
@@ -9896,6 +10280,7 @@ private:
     std::map<const Node*, CanvasTexture> m_canvas_textures;
     std::map<const Node*, VideoTexture> m_video_textures;
     CodeHover m_code_hover;
+    CodeSignature m_signature;
     std::shared_ptr<int> m_alive = std::make_shared<int>(0);
     std::shared_ptr<fizmo::images::BitmapImage> m_color_wheel_image;
     std::shared_ptr<fizmo::graphics::Texture> m_color_wheel;
