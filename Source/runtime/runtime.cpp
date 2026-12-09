@@ -5008,20 +5008,46 @@ private:
         return !v.empty() && v != "false" && v != "0" && v != "off";
     }
 
+    static bool opens_angle(const std::string& line, std::size_t column) {
+        std::size_t end = std::min(column, line.size());
+        if (end > 0 && pair_word_char(line[end - 1])) {
+            std::size_t start = end;
+            while (start > 0 && pair_word_char(line[start - 1])) --start;
+            return !std::isdigit(static_cast<unsigned char>(line[start]));
+        }
+        while (end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t')) --end;
+        std::size_t start = end;
+        while (start > 0 && pair_word_char(line[start - 1])) --start;
+        return line.compare(start, end - start, "template") == 0 && end - start == 8;
+    }
+
     bool code_auto_pair(const Node& node, CodeEditor& ed, char typed) {
         CodeBuffer& buf = ed.buffer;
         if (buf.has_extra_cursors()) return false;
         const bool quotes = attribute_on(node, "close-quotes");
         const bool brackets = attribute_on(node, "close-brackets");
         const bool interpolation = attribute_on(node, "close-interpolation");
+        const bool angles = attribute_on(node, "close-angles");
         const bool is_quote = typed == '"' || typed == '\'' || typed == '`';
         const bool is_open = typed == '(' || typed == '[' || typed == '{';
         const bool is_close = typed == ')' || typed == ']' || typed == '}';
-        if (!is_quote && !is_open && !is_close) return false;
         const CodePos caret = buf.caret();
         const std::string& line = buf.line(caret.line);
         const char before = caret.column > 0 && caret.column <= line.size() ? line[caret.column - 1] : '\0';
         const char after = caret.column < line.size() ? line[caret.column] : '\0';
+        if (angles && typed == '>') {
+            if (buf.has_selection() || after != '>' || before == '-' || before == '=') return false;
+            buf.set_caret(CodePos{ caret.line, caret.column + 1 });
+            return true;
+        }
+        if (angles && typed == '<') {
+            if (buf.has_selection() || !opens_angle(line, caret.column)) return false;
+            if (after != '\0' && !std::isspace(static_cast<unsigned char>(after)) && after != ')' && after != ']' && after != '}' && after != '>' && after != ',' && after != ';') return false;
+            buf.insert("<>");
+            buf.set_caret(CodePos{ caret.line, caret.column + 1 });
+            return true;
+        }
+        if (!is_quote && !is_open && !is_close) return false;
         const bool interp = typed == '{' && before == '$' && interpolation;
         if (buf.has_selection()) {
             if (!(is_quote && quotes) && !(is_open && (brackets || interp))) return false;

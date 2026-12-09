@@ -784,7 +784,7 @@ std::vector<CodeToken> highlight_walnut(std::string_view line, CodeLineState& st
             std::size_t e = 0;
             if (word == "end" && spaced_word(end, b, e, false)) {
                 const std::string what(line.substr(b, e - b));
-                const bool fn = what == "function";
+                const bool fn = what == "function" || what == "hook";
                 const bool type = what == "class" || what == "struct" || what == "union" || what == "enum" || what == "concept";
                 const bool space = what == "namespace" || what == "module" || what == "extern";
                 if (what == "safe") {
@@ -811,10 +811,10 @@ std::vector<CodeToken> highlight_walnut(std::string_view line, CodeLineState& st
             }
             const bool type_word = word == "class" || word == "struct" || word == "union" || word == "enum" || word == "concept";
             const bool space_word = word == "namespace" || word == "module";
-            if ((word == "function" || type_word || space_word) && spaced_word(end, b, e, space_word)) {
+            if ((word == "function" || word == "hook" || type_word || space_word) && spaced_word(end, b, e, space_word)) {
                 push(out, i, end, CodeTokenKind::Keyword);
                 push(out, end, b, CodeTokenKind::Plain);
-                push(out, b, e, word == "function" ? CodeTokenKind::Function : type_word ? CodeTokenKind::Type : CodeTokenKind::Namespace);
+                push(out, b, e, word == "function" || word == "hook" ? CodeTokenKind::Function : type_word ? CodeTokenKind::Type : CodeTokenKind::Namespace);
                 i = e;
                 continue;
             }
